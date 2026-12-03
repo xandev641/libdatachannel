@@ -65,6 +65,16 @@ Configuration convertConfiguration(const rtcConfiguration *config) {
 	if (config->bindAddress)
 		c.bindAddress = string(config->bindAddress);
 
+	c.disableIpv6 = config->disableIpv6;
+	if (config->candidateAddressesCount < 0 ||
+	    (config->candidateAddressesCount > 0 && !config->candidateAddresses))
+		throw std::invalid_argument("Invalid candidate address list");
+	for (int i = 0; i < config->candidateAddressesCount; ++i) {
+		if (!config->candidateAddresses[i])
+			throw std::invalid_argument("Candidate address is null");
+		c.candidateAddresses.emplace_back(config->candidateAddresses[i]);
+	}
+
 	if (config->portRangeBegin < 0 || config->portRangeBegin > 65535 ||
 	    config->portRangeEnd < 0 || config->portRangeEnd > 65535)
 		throw std::invalid_argument("Port range bounds must be between 0 and 65535");
@@ -512,6 +522,7 @@ int rtcCreateIceUdpMuxListener(const rtcIceUdpMuxListenerConfiguration *config,
 			c.bindAddress = config->bindAddress;
 		c.maxPendingRequests = config->maxPendingRequests;
 		c.requestTimeoutMs = config->requestTimeoutMs;
+		c.sharedEndpoint = config->sharedEndpoint;
 		int id;
 		{
 			std::lock_guard lock(mutex);
@@ -523,7 +534,8 @@ int rtcCreateIceUdpMuxListener(const rtcIceUdpMuxListenerConfiguration *config,
 		    [id, cb, ptr, ready](IceUdpMuxRequest request) {
 			    ready.wait(); // The handle must exist before callbacks can use it.
 			    rtcIceUdpMuxRequest metadata{request.id, request.localUfrag.c_str(),
-			        request.remoteUfrag.c_str(), request.remoteAddress.c_str(), request.remotePort};
+			        request.remoteUfrag.c_str(), request.remoteAddress.c_str(), request.remotePort,
+			        request.localAddress.empty() ? nullptr : request.localAddress.c_str()};
 			    cb(id, &metadata, ptr);
 		    });
 		scope_guard releaseCallback([registered] { registered->set_value(); });
@@ -561,10 +573,18 @@ int rtcCreateStunUdpMuxMonitor(const rtcStunUdpMuxMonitorConfiguration *config) 
 }
 
 int rtcCreateIceUdpMuxStunMonitor(int listener, const char *serverHost, uint16_t serverPort) {
+	return rtcCreateIceUdpMuxStunMonitorOnAddress(listener, serverHost, serverPort, nullptr);
+}
+
+int rtcCreateIceUdpMuxStunMonitorOnAddress(int listener, const char *serverHost, uint16_t serverPort,
+                                          const char *localAddress) {
 	return wrap([&] {
 		if (!serverHost)
 			throw std::invalid_argument("STUN server host is required");
-		return registerStunUdpMuxMonitor(getIceUdpMuxListener(listener)->monitorStun(serverHost, serverPort));
+		optional<string> local;
+		if (localAddress) local = localAddress;
+		return registerStunUdpMuxMonitor(getIceUdpMuxListener(listener)->monitorStun(
+		    serverHost, serverPort, std::move(local)));
 	});
 }
 
@@ -649,13 +669,30 @@ int rtcAttachIceUdpMuxPeer(int listener, uint64_t requestId, int pc) {
 	});
 }
 
+int rtcBindIceUdpMuxEndpointAddress(int listener, const char *address, char *reason, size_t size) {
+	return wrap([&] {
+		return getIceUdpMuxListener(listener)->bindEndpointAddress(address, reason, size);
+	});
+}
+
+int rtcConfigureIceUdpMuxEndpoint(int listener, unsigned int maxPending, uint64_t timeoutMs,
+                                 bool holdUnknown) {
+	return wrap([&] {
+		getIceUdpMuxListener(listener)->configureEndpoint(maxPending, timeoutMs, holdUnknown);
+		return RTC_ERR_SUCCESS;
+	});
+}
+
 int rtcGetIceUdpMuxListenerStats(int listener, rtcIceUdpMuxListenerStats *stats) {
 	return wrap([&] {
 		if (!stats)
 			throw std::invalid_argument("Statistics output is required");
 		auto value = getIceUdpMuxListener(listener)->stats();
 		*stats = {value.received, value.rejected, value.notifications, value.duplicates,
-		          value.agents, value.mappedTuples, value.pendingRequests};
+		          value.agents, value.mappedTuples, value.pendingRequests,
+		          value.bytesReceived, value.sent, value.bytesSent, value.unroutable,
+		          value.unauthenticated, value.pendingDropped, value.replayed, value.expired,
+		          value.applicationRejected, value.relayDropped, value.relayFiltered};
 		return RTC_ERR_SUCCESS;
 	});
 }
@@ -665,9 +702,11 @@ int rtcSetIceUdpMuxAdmission(int listener, const rtcIceUdpMuxAdmission *admissio
 		optional<IceUdpMuxAdmission> value;
 		// An invalid key throws after earlier secrets were copied; once handed over, the listener wipes them
 		scope_guard wipeSecrets([&] {
-			if (value)
+			if (value) {
+				impl::utils::wipe(value->context);
 				for (auto &key : value->keys)
 					impl::utils::wipe(key.secret);
+			}
 		});
 		if (admission) {
 			if (admission->contextSize < 0 || (admission->contextSize && !admission->context) ||
@@ -675,13 +714,15 @@ int rtcSetIceUdpMuxAdmission(int listener, const rtcIceUdpMuxAdmission *admissio
 				throw std::invalid_argument("Invalid ICE UDP mux admission");
 			auto context = static_cast<const byte *>(admission->context);
 			value.emplace();
-			value->context.assign(context, context + admission->contextSize);
+			if (admission->contextSize)
+				value->context.assign(context, context + admission->contextSize);
 			for (int i = 0; i < admission->keysCount; ++i) {
 				const auto &key = admission->keys[i];
 				if (!key.ufragPrefix || key.secretSize < 0 || (key.secretSize && !key.secret))
 					throw std::invalid_argument("Invalid ICE UDP mux admission key");
 				auto secret = static_cast<const byte *>(key.secret);
-				value->keys.push_back({key.ufragPrefix, binary(secret, secret + key.secretSize)});
+				value->keys.push_back({key.ufragPrefix, key.secretSize
+				    ? binary(secret, secret + key.secretSize) : binary{}});
 			}
 		}
 		getIceUdpMuxListener(listener)->setAdmission(std::move(value));
@@ -800,6 +841,20 @@ int rtcSetStateChangeCallback(int pc, rtcStateChangeCallbackFunc cb) {
 			});
 		else
 			peerConnection->onStateChange(nullptr);
+		return RTC_ERR_SUCCESS;
+	});
+}
+
+int rtcSetSelectedPairCallback(int pc, rtcSelectedPairCallbackFunc cb) {
+	return wrap([&] {
+		auto peerConnection = getPeerConnection(pc);
+		if (cb)
+			peerConnection->onSelectedPair([pc, cb](std::pair<string, string> pair) {
+				if (auto ptr = getUserPointer(pc))
+					cb(pc, pair.first.c_str(), pair.second.c_str(), *ptr);
+			});
+		else
+			peerConnection->onSelectedPair(nullptr);
 		return RTC_ERR_SUCCESS;
 	});
 }
@@ -1020,7 +1075,8 @@ int rtcGetSelectedCandidatePair(int pc, char *local, int localSize, char *remote
 		if (!peerConnection->getSelectedCandidatePair(&localCand, &remoteCand))
 			return RTC_ERR_NOT_AVAIL;
 
-		int localRet = copyAndReturn(string(localCand), local, localSize);
+		int localRet = copyAndReturn(localCand.type() == Candidate::Type::Unknown ? string() : string(localCand),
+		                             local, localSize);
 		if (localRet < 0)
 			return localRet;
 
@@ -1048,6 +1104,13 @@ int rtcGetRtt(int pc) {
 	});
 }
 
+int rtcGetIceRtt(int pc) {
+	return wrap([&] {
+		auto rtt = getPeerConnection(pc)->iceRtt();
+		return rtt ? int(rtt->count()) : RTC_ERR_NOT_AVAIL;
+	});
+}
+
 int rtcGetSctpStats(int pc, rtcSctpStats *stats) {
 	return wrap([&] {
 		if (!stats)
@@ -1061,7 +1124,9 @@ int rtcGetSctpStats(int pc, rtcSctpStats *stats) {
 		*stats = {int(value->rtt.count()),  int(value->rto.count()), value->congestionWindow,
 		          value->peerReceiveWindow, value->unackedChunks,    value->pendingChunks,
 		          value->dataTimeouts,      value->sendQueueBytes,   value->sendBufferSize,
-		          value->receiveQueueBytes};
+		          value->receiveQueueBytes, value->packetsSent,       value->messagesSent,
+		          value->packetsRetransmitted, value->bytesRetransmitted, value->packetsReceived,
+		          value->messagesReceived};
 		return RTC_ERR_SUCCESS;
 	});
 }
@@ -1161,6 +1226,16 @@ int rtcSendMessage(int id, const char *data, int size) {
 		} else {
 			channel->send(string(data));
 		}
+		return RTC_ERR_SUCCESS;
+	});
+}
+
+int rtcSendTextMessage(int id, const char *data, int size) {
+	return wrap([&] {
+		if (size < 0 || (!data && size != 0))
+			throw std::invalid_argument("Invalid text buffer");
+
+		getChannel(id)->send(size == 0 ? string() : string(data, size));
 		return RTC_ERR_SUCCESS;
 	});
 }

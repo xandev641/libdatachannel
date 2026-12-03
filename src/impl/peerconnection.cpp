@@ -249,6 +249,11 @@ shared_ptr<IceTransport> PeerConnection::initIceTransport() {
 						    break;
 					    }
 				    });
+		    },
+		    [this, weak_this = weak_from_this()](std::pair<string, string> pair) {
+			    if (auto locked = weak_this.lock())
+				    mProcessor.enqueue(&PeerConnection::trigger<std::pair<string, string>>,
+				                       std::move(locked), &selectedPairCallback, std::move(pair));
 		    });
 
 		return emplaceTransport(this, &mIceTransport, std::move(transport));
@@ -1520,6 +1525,7 @@ void PeerConnection::resetCallbacks() {
 	dataChannelCallback = nullptr;
 	localDescriptionCallback = nullptr;
 	localCandidateCallback = nullptr;
+	selectedPairCallback = nullptr;
 	stateChangeCallback = nullptr;
 	iceStateChangeCallback = nullptr;
 	gatheringStateChangeCallback = nullptr;

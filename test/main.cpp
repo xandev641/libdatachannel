@@ -32,6 +32,7 @@ TestResult test_stun_udp_mux_monitor();
 TestResult test_simulcast_sdp_generation();
 TestResult test_simulcast_sdp_parsing();
 TestResult test_turn_connectivity();
+TestResult test_turn_url_transport();
 TestResult test_track();
 TestResult test_video_layers_allocation();
 TestResult test_fir_sdp();
@@ -91,6 +92,7 @@ static const vector<Test> tests = {
     Test("WebRTC connectivity", test_connectivity),
     Test("WebRTC broken fingerprint", test_connectivity_fail_on_wrong_fingerprint),
     Test("pem", test_pem),
+    Test("WebRTC TURN URL transport", test_turn_url_transport),
     // TODO: Temporarily disabled as the Open Relay TURN server is unreliable
     // Test("WebRTC TURN connectivity", test_turn_connectivity),
     Test("WebRTC negotiated DataChannel", test_negotiated),

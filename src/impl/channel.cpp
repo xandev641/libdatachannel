@@ -62,20 +62,40 @@ void Channel::triggerBufferedAmount(size_t amount) {
 }
 
 void Channel::flushPendingMessages() {
-	if (!mOpenTriggered)
+	std::unique_lock lock(mMessageFlushMutex);
+	if (mFlushingMessages) {
+		mMessageFlushRequested = true;
 		return;
+	}
 
-	while (messageCallback) {
-		auto next = receive();
-		if (!next)
-			break;
+	// Callback registration and native receives may both start a drain. Only one
+	// drainer can take messages, and no drain lock is held during callbacks.
+	mFlushingMessages = true;
+	do {
+		mMessageFlushRequested = false;
+		lock.unlock();
 
 		try {
-			messageCallback(std::move(*next));
-		} catch (const std::exception &e) {
-			PLOG_WARNING << "Uncaught exception in callback: " << e.what();
+			while (mOpenTriggered && messageCallback) {
+				auto next = receive();
+				if (!next)
+					break;
+
+				try {
+					messageCallback(std::move(*next));
+				} catch (const std::exception &e) {
+					PLOG_WARNING << "Uncaught exception in callback: " << e.what();
+				}
+			}
+		} catch (...) {
+			lock.lock();
+			mFlushingMessages = false;
+			throw;
 		}
-	}
+
+		lock.lock();
+	} while (mMessageFlushRequested);
+	mFlushingMessages = false;
 }
 
 void Channel::resetOpenCallback() {

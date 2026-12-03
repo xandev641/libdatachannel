@@ -393,6 +393,10 @@ void PeerConnection::onIceStateChange(std::function<void(IceState state)> callba
 	impl()->iceStateChangeCallback = callback;
 }
 
+void PeerConnection::onSelectedPair(std::function<void(std::pair<string, string>)> callback) {
+	impl()->selectedPairCallback = std::move(callback);
+}
+
 void PeerConnection::onGatheringStateChange(std::function<void(GatheringState state)> callback) {
 	impl()->gatheringStateChangeCallback = callback;
 }
@@ -426,6 +430,11 @@ size_t PeerConnection::bytesReceived() {
 optional<std::chrono::milliseconds> PeerConnection::rtt() {
 	auto sctpTransport = impl()->getSctpTransport();
 	return sctpTransport ? sctpTransport->rtt() : nullopt;
+}
+
+optional<std::chrono::milliseconds> PeerConnection::iceRtt() {
+	auto iceTransport = impl()->getIceTransport();
+	return iceTransport ? iceTransport->selectedRtt() : nullopt;
 }
 
 optional<SctpStats> PeerConnection::sctpStats() {

@@ -38,10 +38,12 @@ public:
 
 	using candidate_callback = std::function<void(const Candidate &candidate)>;
 	using gathering_state_callback = std::function<void(GatheringState state)>;
+	using selected_pair_callback = std::function<void(std::pair<string, string>)>;
 
 	IceTransport(const Configuration &config, candidate_callback candidateCallback,
 	             state_callback stateChangeCallback,
-	             gathering_state_callback gatheringStateChangeCallback);
+	             gathering_state_callback gatheringStateChangeCallback,
+	             selected_pair_callback selectedPairCallback);
 	~IceTransport();
 
 	Description::Role role() const;
@@ -60,6 +62,7 @@ public:
 	bool send(message_ptr message) override; // false if dropped
 
 	bool getSelectedCandidatePair(Candidate *local, Candidate *remote);
+	optional<std::chrono::milliseconds> selectedRtt() const;
 
 private:
 	bool outgoing(message_ptr message) override;
@@ -80,6 +83,7 @@ private:
 
 	candidate_callback mCandidateCallback;
 	gathering_state_callback mGatheringStateChangeCallback;
+	selected_pair_callback mSelectedPairCallback;
 
 #if !USE_NICE
 	unique_ptr<juice_agent_t, void (*)(juice_agent_t *)> mAgent;
@@ -87,6 +91,8 @@ private:
 
 	static void StateChangeCallback(juice_agent_t *agent, juice_state_t state, void *user_ptr);
 	static void CandidateCallback(juice_agent_t *agent, const char *sdp, void *user_ptr);
+	static void SelectedPairCallback(juice_agent_t *agent, const char *local, const char *remote,
+	                                 void *user_ptr);
 	static void GatheringDoneCallback(juice_agent_t *agent, void *user_ptr);
 	static void RecvCallback(juice_agent_t *agent, const char *data, size_t size, void *user_ptr);
 	static void LogCallback(juice_log_level_t level, const char *message);

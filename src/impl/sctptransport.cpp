@@ -387,8 +387,11 @@ void SctpTransport::connect() {
 
 bool SctpTransport::send(message_ptr message) {
 	std::lock_guard lock(mSendMutex);
-	if (state() != State::Connected)
+	if (state() != State::Connected) {
+		if (message)
+			throw std::runtime_error("SCTP association is not connected");
 		return false;
+	}
 
 	if (!message)
 		return trySendQueue();
@@ -404,7 +407,8 @@ bool SctpTransport::send(message_ptr message) {
 
 	const uint16_t streamId = to_uint16(message->stream);
 	const ptrdiff_t size = ptrdiff_t(message_size_func(message));
-	mSendQueue.push(std::move(message));
+	if (state() != State::Connected || !mSendQueue.tryPush(std::move(message)))
+		throw std::runtime_error("SCTP association closed before the message could be queued");
 	updateBufferedAmount(streamId, size);
 	return false;
 }
@@ -480,6 +484,7 @@ void SctpTransport::incoming(message_ptr message) {
 
 	PLOG_VERBOSE << "Incoming size=" << message->size();
 
+	mPacketStats.received(message->data(), message->size());
 	usrsctp_conninput(this, message->data(), message->size(), 0);
 }
 
@@ -705,8 +710,10 @@ bool SctpTransport::trySendMessage(const message_ptr &message) {
 	}
 
 	PLOG_VERBOSE << "SCTP sent size=" << message->size();
-	if (message->type == Message::Binary || message->type == Message::String)
+	if (message->type == Message::Binary || message->type == Message::String) {
 		mBytesSent += message->size();
+		++mMessagesSent;
+	}
 	return true;
 }
 
@@ -784,6 +791,7 @@ int SctpTransport::handleWrite(byte *data, size_t len, uint8_t /*tos*/,
 
 		if (!outgoing(make_message(data, data + len)))
 			return -1;
+		mPacketStats.sent(data, len);
 
 		mWritten = true;
 		mWrittenOnce = true;
@@ -815,6 +823,7 @@ void SctpTransport::processData(binary &&data, uint16_t sid, PayloadId ppid) {
 		break;
 
 	case PPID_STRING:
+		++mMessagesReceived;
 		if (mPartialStringData.empty()) {
 			mBytesReceived += data.size();
 			recv(make_message(std::move(data), Message::String, sid));
@@ -829,6 +838,7 @@ void SctpTransport::processData(binary &&data, uint16_t sid, PayloadId ppid) {
 		break;
 
 	case PPID_STRING_EMPTY:
+		++mMessagesReceived;
 		recv(make_message(std::move(mPartialStringData), Message::String, sid));
 		mPartialStringData.clear();
 		break;
@@ -839,6 +849,7 @@ void SctpTransport::processData(binary &&data, uint16_t sid, PayloadId ppid) {
 		break;
 
 	case PPID_BINARY:
+		++mMessagesReceived;
 		if (mPartialBinaryData.empty()) {
 			mBytesReceived += data.size();
 			recv(make_message(std::move(data), Message::Binary, sid));
@@ -853,6 +864,7 @@ void SctpTransport::processData(binary &&data, uint16_t sid, PayloadId ppid) {
 		break;
 
 	case PPID_BINARY_EMPTY:
+		++mMessagesReceived;
 		recv(make_message(std::move(mPartialBinaryData), Message::Binary, sid));
 		mPartialBinaryData.clear();
 		break;
@@ -1015,6 +1027,15 @@ optional<SctpStats> SctpTransport::stats() {
 	stats.sendQueueBytes = sockstat.ss_total_sndbuf;
 	stats.sendBufferSize = uint32_t(std::max(sndBuf, 0));
 	stats.receiveQueueBytes = sockstat.ss_total_recv_buf;
+	stats.messagesSent = mMessagesSent;
+	stats.messagesReceived = mMessagesReceived;
+	const auto counts = mPacketStats.counts();
+	if (!counts)
+		return nullopt;
+	stats.packetsSent = counts->packetsSent;
+	stats.packetsReceived = counts->packetsReceived;
+	stats.packetsRetransmitted = counts->packetsRetransmitted;
+	stats.bytesRetransmitted = counts->bytesRetransmitted;
 	return stats;
 }
 

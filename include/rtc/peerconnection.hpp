@@ -54,6 +54,12 @@ struct SctpStats {
 	uint32_t sendQueueBytes = 0;      // Accepted for sending and not acknowledged yet, sent or not
 	uint32_t sendBufferSize = 0;      // Bytes the send queue may hold before sending would block
 	uint32_t receiveQueueBytes = 0;   // Received bytes waiting for reassembly or ordering
+	uint64_t packetsSent = 0;
+	uint64_t messagesSent = 0;
+	uint64_t packetsRetransmitted = 0;
+	uint64_t bytesRetransmitted = 0;  // DATA and I-DATA payload bytes
+	uint64_t packetsReceived = 0;
+	uint64_t messagesReceived = 0;
 };
 
 class RTC_CPP_EXPORT PeerConnection final : CheshireCat<impl::PeerConnection> {
@@ -153,6 +159,7 @@ public:
 	void onLocalCandidate(std::function<void(Candidate candidate)> callback);
 	void onStateChange(std::function<void(State state)> callback);
 	void onIceStateChange(std::function<void(IceState state)> callback);
+	void onSelectedPair(std::function<void(std::pair<string, string>)> callback);
 	void onGatheringStateChange(std::function<void(GatheringState state)> callback);
 	void onSignalingStateChange(std::function<void(SignalingState state)> callback);
 
@@ -164,6 +171,7 @@ public:
 	size_t bytesSent();
 	size_t bytesReceived();
 	optional<std::chrono::milliseconds> rtt();
+	optional<std::chrono::milliseconds> iceRtt();
 	optional<SctpStats> sctpStats();
 };
 

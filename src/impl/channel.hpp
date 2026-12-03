@@ -45,6 +45,11 @@ struct Channel {
 
 protected:
 	std::atomic<bool> mOpenTriggered = false;
+
+private:
+	std::mutex mMessageFlushMutex;
+	bool mFlushingMessages = false;
+	bool mMessageFlushRequested = false;
 };
 
 } // namespace rtc::impl
